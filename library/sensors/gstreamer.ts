@@ -39,6 +39,7 @@ const TCP_SERVER_GST_VIDEO_SOURCE = 'tcpserversrc';
 const CAPTURE_STOP_GRACE_PERIOD_MS = 3_000;
 const CAPTURE_STOP_FORCE_PERIOD_MS = 2_000;
 const CAPTURE_STOP_FINAL_PERIOD_MS = 2_000;
+const RECENT_FRAME_FILE_LIMIT = 1_000;
 
 export class GStreamer extends EventEmitter<{
     snapshot: (buffer: Buffer, filename: string) => void,
@@ -50,7 +51,8 @@ export class GStreamer extends EventEmitter<{
     private _tempDir?: string;
     private _watcher?: fs.FSWatcher;
     private _originalAndRgbFilesSeen = new Set<string>();
-    private _handledFiles: { [k: string]: boolean } = { };
+    // Keep recent creation/deletion notifications deduplicated without retaining every frame filename.
+    private _handledFiles = new Set<string>();
     private _verbose: boolean;
     private _lastFile: {
         hash: string,
@@ -254,7 +256,7 @@ export class GStreamer extends EventEmitter<{
 
         this._lastOptions = options;
 
-        this._handledFiles = { };
+        this._handledFiles.clear();
 
         let dimensions = options.dimensions || { width: 640, height: 480 };
 
@@ -433,7 +435,15 @@ export class GStreamer extends EventEmitter<{
                 return;
             }
             if (!this._tempDir) return;
-            if (this._handledFiles[fileName] === true) return;
+            if (this._handledFiles.has(fileName)) return;
+
+            // Unlinking a frame generates another rename event. Keep its marker for recent events,
+            // but evict older markers so continuous capture has a bounded memory footprint.
+            this._handledFiles.add(fileName);
+            if (this._handledFiles.size > RECENT_FRAME_FILE_LIMIT) {
+                const oldestFileName: string | undefined = this._handledFiles.values().next().value;
+                if (oldestFileName !== undefined) this._handledFiles.delete(oldestFileName);
+            }
 
             this._imagesReceived++;
 
@@ -441,7 +451,6 @@ export class GStreamer extends EventEmitter<{
 
             // not next frame yet?
             if (this._processing || Date.now() < nextFrame) {
-                this._handledFiles[fileName] = true;
                 await this.safeUnlinkFile(Path.join(tempDir, fileName));
                 return;
             }
@@ -450,8 +459,6 @@ export class GStreamer extends EventEmitter<{
 
             try {
                 this._processing = true;
-                this._handledFiles[fileName] = true;
-
                 const originalName = fileName.replace('resized', 'original');
                 if (this._emitsOriginalSizeImages) {
                     if (!this._originalAndRgbFilesSeen.has(originalName)) {
