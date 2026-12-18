@@ -795,10 +795,14 @@ function scaleAndMapBbs<T extends BaseBox, TExtra extends object = {}>(
     return mapped;
 }
 
+/**
+ * Returns the min_score of the 'classification' threshold, or undefined if the model has none.
+ * That threshold is only added for camera classification models (see CLASSIFIER_THRESHOLD in
+ * runner.ts). Regression models are also reported as model_type 'classification', so falling
+ * back to a default min_score would clamp their (often negative) predictions to 0.
+ */
 function getClassificationMinScore(
-    thresholds: RunnerBlockThreshold[]) : number  {
-
-    let minScore : number = 0.001;
+    thresholds: RunnerBlockThreshold[]) : number | undefined {
 
     // find the 'classification' entry
     const thresholdObj = (thresholds || []).find(
@@ -807,17 +811,20 @@ function getClassificationMinScore(
     // grab the 'min_score' value
     if (thresholdObj
         && (Object.keys(thresholdObj).indexOf('min_score') > -1)) {
-        minScore = (<any>thresholdObj).min_score;
+        return Number(thresholdObj.min_score);
     }
 
-    return minScore;
+    return undefined;
 }
 
 function filterClassificationResultsOnMinScore(
     classifications: { [k: string]: number },
-    minScore: number) {
+    minScore: number | undefined) {
 
-    let filteredClassificationResults: { [k: string]: number } = {};
+    if (typeof minScore === 'undefined') {
+        return;
+    }
+
     for (const [ key, value ] of Object.entries(classifications)) {
        if (value < minScore) {
         // similar to Studio
